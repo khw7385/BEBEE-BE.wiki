@@ -27,12 +27,172 @@
 ## 3. 해결 방법
 ### 3.1 2단계 커밋(2PC: Two-Phase Commit)
 * **동작 원리**: 중앙 조정자가 모든 서비스에 `Prepare` 요청을 보내고, 모든 서비스로부터 OK 사인을 최종적으로 `Commit` 명령을 내린다. 하나라도 실패하면 `Rollback`한다.
+* **장점**: 
+    * 강한 일관성 보장: 모든 서비스가 동시에 성공하거나 실패함을 완벽히 보장
+    * 데이터베이스 수준에서 지원하는 경우 어플리케이션 레벨의 복잡한 보상 로직이 필요 없다.
+* **단점**: 
+    * 성능 저하: 모든 서비스의 응답이 올 때까지 리소스를 잠그는(Blocking) 특성 때문에 대기 시간이 길어지고 처리량이 낮아진다.
+    * 장애 위험성: 중앙 조정자에 문제가 생기면 단일 장애 지점(SPOF) 문제가 발생한다.
 
 ### 3.2 Saga 패턴
 * **동작 원리**: 각 서비스가 로컬 트랜잭션을 수행하고, 실패 시 보상 이벤트를 발행한다.
 * 2가지 종류
     * 코레오그래피: 중앙 통제자 없이 서비스들이 서로 이벤트를 주고 받으며 알아서 반응하는 방식
+        * **장점**:
+            * **낮은 결합도**: 서비스들이 서로의 존재를 깊게 알 필요가 없어 추가/삭제가 자유롭고 확장이 용이하다.
+            * **단순한 구조**: 별도의 중앙 관리 시스템을 구축할 필요가 없어 초기 도입이 빠르다.
+        * **단점**:
+            * **비즈니스 흐름 파악의 어려움**: 서비스가 늘어날수록 어떤 이벤트가 어디로 흘러가는지 전체 지도를 파악하기 힘들다.
+            * **테스트 복잡성**: 여러 서비스 간의 이벤트 연쇄 반응을 시뮬레이션하고 테스트하기가 까다롭다.
+
     * 오케스트레이션: 중앙의 오케스트레이션가 각 서비스에게 무엇을 해야 할 지 순차적으로 지시하고, 실패 시 보상 트랜잭션 실행도 명령
+        * **장점**:
+            * **흐름의 가시성**: 중앙 관리자가 모든 상태를 추적하므로 복잡한 비즈니스 로직을 한눈에 파악하고 관리하기 쉽다.
+            * **순환 의존성 방지**: 오케스트레이터가 순서를 제어하므로 서비스 간 서로를 호출하는 꼬임 현상을 방지할 수 있다.
+        * **단점**:
+            * **중앙 집중화**: 오케스트레이터 자체에 너무 많은 비즈니스 로직이 몰려 '뚱뚱한 서비스'가 될 위험이 있다.
+            * **인프라 비용**: 중앙 관리 인프라를 별도로 구축하고 유지보수해야 하는 부담이 있다.
+
+=> 분산 트랜잭션 구현을 위해 Saga 패턴의 코레오그래피(Choreography) 방식을 선택!!
+
+이유:  
+* **높은 가용성과 성능 최적화**: 2PC 방식은 모든 서비스가 응답할 때까지 대기를 해야 하기 때문에, 성능 저하를 일으킨다.
+* **개발 공수**: 오케스트레이션 방식은 중앙 관리자라는 별도의 시스템을 설계하고 구축해야하는 공수가 추가된다.
+
+## 4. 실전 구현
+### 4.1 아키텍처 개요
+
+<img width="800" alt="image" src="https://github.com/user-attachments/assets/ab2cd468-e846-4e98-a5bc-f0858ba1f5a4" />
 
 
+### 4.2 도메인 이벤트 정의
+* `PaymentSucceededEvent`(결제 성공)
+```java
+
+@Getter
+@RequiredArgsConstructor
+public class PaymentSucceededEvent implements DomainEvent {
+    private final Long matchId;
+    private final Long agreementId;
+    private final Long disabledId;
+}## 
+```
+* `PaymentFailedEvent` (결제 실패)
+```java
+@Getter
+@RequiredArgsConstructor
+public class PaymentFailedEvent implements DomainEvent {
+    private final Long matchId;
+    private final Long agreementId;
+    private final Long disabledId;
+}## 
+```
+
+### 4.3 상태 관리
+* `MatchuStatus`
+```java
+public enum MatchStatus {
+    PAYMENT_PENDING,
+    PAYMENT_COMPLETED,
+    CANCELLED,
+}
+```
+
+### 4.4 이벤트 처리 흐름
+### Match 서비스 -> Payment 서비스
+사용자가 계약서 확인 버튼을 클릭했을 때, Match 서비스에서 매칭 데이터를 생성하고 결제 요청을 비동기로 전달하는 과정이다.
+
+
+```java
+@Service
+@RequiredArgsConstructor
+public class ConfirmAgreementUseCase{
+    // ...
+    private final MatchRepository matchRepository;
+    private final DomainEventPublisher eventPublisher;
+
+    public Result execute(ConfirmAgreementUseCase.Param param){
+        // ... 
+        Match match = Match.create(
+        ...
+        );
+        Match savedMatch = matchRepository.save(match);
+        
+        eventPublisher.publish(new AgreementConfirmedEvent(
+                    ...
+                    )
+        );
+    }
+}
+
+```
+
+### Payment 서비스 꿀(결제금액) 차감
+Payment 서비스는 수신한 이벤트를 바탕으로 실제 결제를 시도하며, 결과에 따라 성공/보상 이벤트를 발행한다.
+```java
+try {
+    useHoneyUseCase.execute(param);
+
+    // 4. 결제 성공 이벤트 발행
+    eventPublisher.publish(new PaymentSucceededEvent(
+        event.getMatchId(),
+        event.getAgreementId(),
+        event.getDisabledId()
+    ));
+
+     
+    } catch (NotEnoughHoneyException e) {
+        eventPublisher.publish(new PaymentFailedEvent(
+            event.getMatchId(),
+            event.getAgreementId(),
+            event.getDisabledId()
+        ));
+    } catch (Exception e){}
+```
+### Match 서비스 후처리
+Payment 서비스로부터 날아온 이벤트를 수신한 Match 서비스는, 각 결과에 맞는 후처리를 수행하여 데이터 정합성을 확보한다.
+
+
+결제 성공 시 매칭 확인서의 상태를 `PAYMENT_COMPLETED`로 변경한다.
+```java
+@Service
+@RequiredArgsConstructor
+public class CompleteMatchPaymentUseCase implements UseCase<CompleteMatchPaymentUseCase.Param, Void> {
+    private final MatchRepository matchRepository;
+
+    @Transactional
+    @Override
+    public Void execute(Param param) {
+        param.validate();
+
+        Match match = matchRepository.findById(param.getMatchId())
+                .orElseThrow(MATCH_NOT_FOUND::toException);
+
+        match.completePayment();
+
+        return null;
+    }
+}
+```
+결제 실패 시, 매칭 확인서의 상태를 `CANCELED`로 변경한다.
+```java
+@Service
+@RequiredArgsConstructor
+public class CancelAgreementUseCase implements UseCase<CancelAgreementUseCase.Param, Void> {
+    private final AgreementReader agreementReader;
+    private final MatchRepository matchRepository;
+
+    @Transactional
+    @Override
+    public Void execute(Param param) {
+        param.validate();
+
+        Match match = matchRepository.findById(param.getMatchId())
+                .orElseThrow(MATCH_NOT_FOUND::toException);
+        match.cancel();
+
+        return null;
+    }
+}
+```
 
