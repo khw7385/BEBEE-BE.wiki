@@ -62,6 +62,19 @@
 ## 4. 실전 구현
 ### 4.1 아키텍처 개요
 
+* **1단계**: 매칭 확인서 생성 (Match 서비스)
+    * 사용자가 계약서 확인 버튼을 클릭하면 Match 서비스는 즉시 매칭 확인서를 생성하고 DB에 저장합니다. (상태: 결제 대기)
+* **2단계**: 비동기 결제 요청 발행
+     * 매칭 서비스는 결제에 필요한 정보를 담은 AgreementConfirmedEvent를 SNS/SQS를 통해 Payment 서비스로 전송합니다. 이때 Match 서비스는 응답을 기다리지 않고 즉시 제어권을 반환합니다.
+* **3단계**: 결제 처리 및 비즈니스 예외 발생 (Payment 서비스)
+     * Payment 서비스는 이벤트를 수신하여 사용자의 잔고를 확인합니다. 만약 '잔고 부족'이 발생하면 결제 로직을 중단하고 **PaymentFailedEvent (보상 신호)** 를 발행합니다.
+* **4단계**: 보상 이벤트 수신 및 논리적 롤백 (Match 서비스)
+     * Match 서비스는 결제 실패 이벤트를 비동기로 수신합니다. 수신 즉시 CancelAgreementUseCase를 실행하여, 이미 DB에 저장되어 있던 매칭 확인서의 상태를 **CANCELED (취소)** 로 변경합니다.
+* **5단계**: 데이터 정합성 완성 (최종적 일관성)
+     * 물리적인 삭제 대신 상태값을 변경하는 '논리적 롤백'을 통해, 결제는 이루어지지 않았고 매칭은 취소되었다는 최종적인 데이터 일관성을 달성합니다.
+
+
+
 <img width="800" alt="image" src="https://github.com/user-attachments/assets/ab2cd468-e846-4e98-a5bc-f0858ba1f5a4" />
 
 
@@ -195,4 +208,11 @@ public class CancelAgreementUseCase implements UseCase<CancelAgreementUseCase.Pa
     }
 }
 ```
+## 5. 결론
+분산 환경에서 발생할 수 있는 데이터 불일치 문제를 해결하기 위해 Saga 패턴(코레오그래피) 를 도입했다.
+
+  - 결제 성공 시: PaymentSucceededEvent → Match 상태 완료 처리
+  - 결제 실패 시: PaymentFailedEvent → Agreement + Match 상태 롤백 (보상 트랜잭션)
+
+이를 통해 유령 매칭 문제를 방지하고 서비스 간 데이터 정합성을 확보했다.
 
