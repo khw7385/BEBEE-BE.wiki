@@ -216,3 +216,7 @@ public class CancelAgreementUseCase implements UseCase<CancelAgreementUseCase.Pa
 
 이를 통해 유령 매칭 문제를 방지하고 서비스 간 데이터 정합성을 확보했다.
 
+* **아쉬운 점**: 비동기 연쇄 반응을 한눈에 검증할 수 있는 통합 테스트 환경을 구축하지 못한 점이 아쉬움으로 남음.
+
+* **향후 과제**: LocalStack 등을 활용한 인프라 모킹 테스트 도입 및 **분산 트레이싱(Zipkin 등)**을 통한 이벤트 가시성 확
+
